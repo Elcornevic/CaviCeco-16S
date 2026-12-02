@@ -34,7 +34,7 @@ library(tibble)
 
 # 2. Import R1 Primary Artifacts & Run ANCOM-BC2 Pipeline
 ```{r}
-# 2.1 Construct Phyloseq Object using primary taxonomy artifacts
+# 2.1 Construct Phyloseq Object using primary V3 taxonomy artifacts
 physeq_R1_raw <- qza_to_phyloseq(
   features = "filtered-table-genus.qza",
   tree = "tree/rooted_tree.qza",
@@ -172,7 +172,7 @@ res_prim_r2 <- ancom_r2_out$res
 print(head(res_prim_r2[, c("taxon", "lfc_groupCP", "q_groupCP")]))
 ```
 
-# 7. Generate and Export Supplementary Data S4 (Multi-Tab Excel Workbook)
+# 7. Generate and Export Supplementary Data S5 (Multi-Tab Excel Workbook)
 ```{r}
 # A. Prepare alpha diversity summary augmented with Kruskal-Wallis test statistics
 alpha_summary_export <- alpha_summary_r2 %>%
@@ -186,74 +186,158 @@ alpha_summary_export <- alpha_summary_r2 %>%
 # Prepare general metadata summary overview
 summary_overview <- data.frame(
   Metric_Component = c("Sequencing Platform", "Target Region", "Denoising Method", 
-                       "Taxonomic Classifier", "Total Samples", "Read Depth Range"),
+                       "Taxonomic Classifier", "Total Samples", "Read Depth Range",
+                       "Prevalence Filter (ANCOM-BC2)", "FDR Adjustment"),
   Details = c("Illumina MiniSeq (Single-End)", "V4 Region (~150 bp, R2 reads)", 
               "QIIME 2 DADA2 (denoise-single)", "Custom Naive Bayes (SILVA 138.2 V4-150)", 
-              "21 cecal samples (n=7 per group)", "8,945 - 19,507 reads per sample")
+              "21 cecal samples (n=7 per group)", "8,945 - 19,507 reads per sample",
+              "prv_cut = 0.10", "Benjamini-Hochberg (BH)"),
+  stringsAsFactors = FALSE
 )
 
-# B. Ensure res_r1_raw is a data frame and rownames are safely converted to a 'taxon' column
-res_r1_df <- as.data.frame(res_r1_raw)
-if (!"taxon" %in% names(res_r1_df)) {
-  if ("feature" %in% names(res_r1_df)) {
-    res_r1_df$taxon <- res_r1_df$feature
-  } else {
-    res_r1_df <- res_r1_df %>% rownames_to_column("taxon")
+# B. Load primary R1 ANCOM-BC2 table (preferring Supplementary Data S3 / Data Sheet 3.CSV if present)
+r1_s3_candidates <- c("Data Sheet 3.CSV", "../Data Sheet 3.CSV", "Supplementary Data S3. ANCOMBC2 Family Pairwise Results.csv")
+r1_s3_found <- r1_s3_candidates[file.exists(r1_s3_candidates)][1]
+
+if (!is.na(r1_s3_found)) {
+  res_r1_df <- read.csv(r1_s3_found, stringsAsFactors = FALSE)
+} else {
+  res_r1_df <- as.data.frame(res_r1_raw)
+  if (!"taxon" %in% names(res_r1_df)) {
+    if ("feature" %in% names(res_r1_df)) {
+      res_r1_df$taxon <- res_r1_df$feature
+    } else {
+      res_r1_df <- res_r1_df %>% rownames_to_column("taxon")
+    }
   }
 }
 
-# Normalize taxonomic names thoroughly for both R1 and R2 results
+# Normalize taxonomic names thoroughly for matching
 clean_tax_name <- function(x) {
-  x <- gsub("f__", "", as.character(x))
+  x <- gsub("^f__", "", as.character(x))
   x <- gsub("\\[|\\]", "", x)
   return(trimws(tolower(x)))
 }
 
 res_r1_df$match_key <- clean_tax_name(res_r1_df$taxon)
-res_prim_r2$match_key <- clean_tax_name(res_prim_r2$taxon)
 
-# Identify key columns dynamically using grep
-r1_lfc_col <- grep("lfc.*CP", names(res_r1_df), value = TRUE)[1]
-r1_q_col   <- grep("q.*CP", names(res_r1_df), value = TRUE)[1]
+res_r2_df <- as.data.frame(res_prim_r2)
+if (!"taxon" %in% names(res_r2_df)) {
+  res_r2_df <- res_r2_df %>% rownames_to_column("taxon")
+}
+res_r2_df$match_key <- clean_tax_name(res_r2_df$taxon)
 
-r2_lfc_col <- grep("lfc.*CP", names(res_prim_r2), value = TRUE)[1]
-r2_q_col   <- grep("q.*CP", names(res_prim_r2), value = TRUE)[1]
-r2_ss_col  <- grep("passed_ss.*CP", names(res_prim_r2), value = TRUE)[1]
+# Select exact CP-vs-CON columns (avoiding SCP or passed_ss columns)
+r1_lfc_col <- if ("lfc_groupCP" %in% names(res_r1_df)) "lfc_groupCP" else grep("^lfc_.*groupCP$", names(res_r1_df), value = TRUE)[1]
+r1_q_col   <- if ("q_groupCP" %in% names(res_r1_df)) "q_groupCP" else grep("^q_.*groupCP$", names(res_r1_df), value = TRUE)[1]
+r1_ss_col  <- if ("passed_ss_groupCP" %in% names(res_r1_df)) "passed_ss_groupCP" else grep("^passed_ss_.*groupCP$", names(res_r1_df), value = TRUE)[1]
 
-# Safely select columns for R1 and R2
-df_r1_sel <- res_r1_df %>% 
-  select(match_key, taxon, all_of(r1_lfc_col), all_of(r1_q_col)) %>%
-  rename(Taxon_R1 = taxon, R1_LFC_CP = all_of(r1_lfc_col), R1_q_CP = all_of(r1_q_col))
-    
-df_r2_sel <- res_prim_r2 %>% 
-  as.data.frame() %>%
-  select(match_key, taxon, all_of(r2_lfc_col), all_of(r2_q_col), all_of(r2_ss_col)) %>%
-  rename(Taxon_R2 = taxon, R2_LFC_CP = all_of(r2_lfc_col), R2_q_CP = all_of(r2_q_col), R2_passed_ss = all_of(r2_ss_col))
+r2_lfc_col <- if ("lfc_groupCP" %in% names(res_r2_df)) "lfc_groupCP" else grep("^lfc_.*groupCP$", names(res_r2_df), value = TRUE)[1]
+r2_q_col   <- if ("q_groupCP" %in% names(res_r2_df)) "q_groupCP" else grep("^q_.*groupCP$", names(res_r2_df), value = TRUE)[1]
+r2_ss_col  <- if ("passed_ss_groupCP" %in% names(res_r2_df)) "passed_ss_groupCP" else grep("^passed_ss_.*groupCP$", names(res_r2_df), value = TRUE)[1]
 
-# Perform robust left_join
+df_r1_sel <- res_r1_df %>%
+  select(
+    match_key,
+    Taxon_R1 = taxon,
+    R1_LFC_CP = all_of(r1_lfc_col),
+    R1_q_CP = all_of(r1_q_col),
+    R1_passed_ss_CP = all_of(r1_ss_col)
+  )
+
+df_r2_sel <- res_r2_df %>%
+  select(
+    match_key,
+    Taxon_R2 = taxon,
+    R2_LFC_CP = all_of(r2_lfc_col),
+    R2_q_CP = all_of(r2_q_col),
+    R2_passed_ss_CP = all_of(r2_ss_col)
+  )
+
+# Explicit comparison table separating statistical significance from sign agreement
 comp_summary_df <- df_r2_sel %>%
-  left_join(df_r1_sel %>% select(-Taxon_R1), by = "match_key") %>%
+  left_join(df_r1_sel, by = "match_key") %>%
   mutate(
-    Primary_R1_Support = case_when(
-      is.na(R1_q_CP) ~ "Not evaluated in primary R1",
-      R1_q_CP < 0.05 ~ "Significant in R1 (q < 0.05)",
-      TRUE ~ "Non-significant in R1"
+    In_Primary_R1 = !is.na(R1_LFC_CP),
+    R1_Sig_CP = In_Primary_R1 & !is.na(R1_q_CP) & (R1_q_CP < 0.05),
+    R2_Sig_CP = !is.na(R2_q_CP) & (R2_q_CP < 0.05),
+    Same_Sign_CP = In_Primary_R1 & (sign(R2_LFC_CP) == sign(R1_LFC_CP)),
+    Primary_R1_Status = case_when(
+      !In_Primary_R1 ~ "Not evaluated in primary R1",
+      R1_Sig_CP ~ "Significant in R1 (q < 0.05)",
+      TRUE ~ "Non-significant in R1 (q >= 0.05)"
     ),
-    R2_Sensitivity_Result = ifelse(R2_q_CP < 0.05, "Significant in R2 (q < 0.05)", "Stable / Non-significant in R2 (q > 0.05)"),
-    Qualitative_Concordance = "Concordant / Stable"
+    R2_Sensitivity_Status = ifelse(R2_Sig_CP, "Significant in R2 (q < 0.05)", "Non-significant in R2 (q >= 0.05)"),
+    Concordance_Category = case_when(
+      !In_Primary_R1 ~ "Not evaluated in R1 (R2 q >= 0.05)",
+      R1_Sig_CP & R2_Sig_CP & Same_Sign_CP ~ "Significant in Both (Same Sign, q < 0.05)",
+      R1_Sig_CP & !R2_Sig_CP ~ "Significant in R1 Only (R2 q >= 0.05)",
+      !R1_Sig_CP & R2_Sig_CP ~ "Significant in R2 Only (R1 q >= 0.05)",
+      Same_Sign_CP ~ "Same Sign, Non-Significant in Both (q >= 0.05)",
+      TRUE ~ "Opposite Sign, Non-Significant in Both (q >= 0.05)"
+    )
   ) %>%
-  select(-match_key)
+  select(
+    Taxon_R2,
+    Taxon_R1,
+    In_Primary_R1,
+    R2_LFC_CP,
+    R2_q_CP,
+    R2_passed_ss_CP,
+    R1_LFC_CP,
+    R1_q_CP,
+    R1_passed_ss_CP,
+    Same_Sign_CP,
+    Primary_R1_Status,
+    R2_Sensitivity_Status,
+    Concordance_Category
+  )
 
-# C. Write all tables into separate sheets of a single Excel workbook for Supplementary Data S4
+# C. Explicit status table for the 5 primary R1 families in the R2 dataset
+primary_5_families <- c("Bifidobacteriaceae", "Monoglobaceae", "UCG-010", "Muribaculaceae", "Synergistaceae")
+
+r2_fam_glom_check <- tax_glom(physeq_r2_clean, taxrank = "Family", NArm = FALSE)
+r2_fam_mat_check  <- as(otu_table(r2_fam_glom_check), "matrix")
+if (!taxa_are_rows(r2_fam_glom_check)) r2_fam_mat_check <- t(r2_fam_mat_check)
+r2_fam_labels_clean <- clean_tax_name(as.character(tax_table(r2_fam_glom_check)[, "Family"]))
+r2_prev_vec <- rowSums(r2_fam_mat_check > 0) / ncol(r2_fam_mat_check)
+
+r1_5_in_r2_df <- do.call(rbind, lapply(primary_5_families, function(fam) {
+  key <- clean_tax_name(fam)
+  r1_row <- df_r1_sel[df_r1_sel$match_key == key, , drop = FALSE]
+  idx_r2 <- which(r2_fam_labels_clean == key)
+  prev_val <- if (length(idx_r2) > 0) max(r2_prev_vec[idx_r2]) else 0
+  in_r2_ancom <- key %in% df_r2_sel$match_key
+  
+  data.frame(
+    Family = fam,
+    R1_LFC_CP = if (nrow(r1_row) > 0) r1_row$R1_LFC_CP[1] else NA_real_,
+    R1_q_CP = if (nrow(r1_row) > 0) r1_row$R1_q_CP[1] else NA_real_,
+    R1_passed_ss_CP = if (nrow(r1_row) > 0) r1_row$R1_passed_ss_CP[1] else NA,
+    R2_Prevalence_PreFilter = prev_val,
+    In_R2_ANCOMBC2_14_Taxa = in_r2_ancom,
+    R2_Status_Note = if (!in_r2_ancom && prev_val == 0) {
+      "Not assigned to this family label in R2 V4 150-bp taxonomy (taxa-v4-150.qza)"
+    } else if (!in_r2_ancom) {
+      "Excluded before/during R2 ANCOM-BC2 (e.g., prevalence < 0.10)"
+    } else {
+      "Evaluated in R2 ANCOM-BC2"
+    },
+    stringsAsFactors = FALSE
+  )
+}))
+
+# D. Export multi-sheet workbook as Supplementary Data S5
 write_xlsx(
   list(
-    "Summary" = summary_overview,
-    "Alpha_Diversity" = as.data.frame(alpha_summary_export),
-    "ANCOMBC2_R2_Family" = as.data.frame(res_prim_r2),
-    "R1_vs_R2_Comparison" = as.data.frame(comp_summary_df)
+    "Summary"                  = summary_overview,
+    "Alpha_Diversity"          = as.data.frame(alpha_summary_export),
+    "ANCOMBC2_R2_Family"       = as.data.frame(res_prim_r2),
+    "R1_vs_R2_Comparison"      = as.data.frame(comp_summary_df),
+    "Primary_5_Fams_R2_Status" = r1_5_in_r2_df
   ),
-  path = "Supplementary_Data_S4_R2_Sensitivity_Analysis.xlsx"
+  path = "Supplementary Data S5. R2 Sensitivity Analysis.xlsx"
 )
 
-cat("Supplementary Data S4 Excel workbook successfully generated!\n")
+cat("Supplementary Data S5 Excel workbook successfully generated!\n")
 ```
