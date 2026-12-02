@@ -127,7 +127,70 @@ write.csv(res_ancom_trim, file.path(output_dir, "ANCOMBC2_Trimmed_Preprocessing_
 
 # 5. Compile and Export Multi-Sheet Workbook as Supplementary Data S1
 ```{r}
-# Read generated files safely for the Excel workbook
+# 1. Bray-Curtis multivariate dispersion (betadisper) on trimmed data
+disp_bc_trim <- betadisper(bc_trim_dist, metadata_trim$group)
+disp_bc_global <- anova(disp_bc_trim)
+set.seed(123)
+disp_bc_pairwise <- permutest(disp_bc_trim, pairwise = TRUE, permutations = 1000)
+
+disp_bc_summary_df <- data.frame(
+  Results_Summary = c(
+    "--- Global ANOVA on Bray-Curtis Distances (Trimmed) ---",
+    capture.output(print(disp_bc_global)),
+    "",
+    "--- Pairwise Permutation Test on Bray-Curtis Dispersion (Trimmed) ---",
+    capture.output(print(disp_bc_pairwise))
+  ),
+  stringsAsFactors = FALSE
+)
+
+# 2. Direct comparison of the 5 primary R1 ANCOM-BC2 families vs Cutadapt trimmed ANCOM-BC2
+target_families <- c("Bifidobacteriaceae", "Monoglobaceae", "UCG-010", "Muribaculaceae", "Synergistaceae")
+
+r1_path <- "ANCOMBC2_Family_Pairwise_Results.csv"
+r1_df <- read.csv(r1_path, stringsAsFactors = FALSE)
+
+comp_cutadapt_df <- do.call(rbind, lapply(target_families, function(fam) {
+  r1_row <- r1_df[r1_df$taxon == fam, , drop = FALSE]
+  tr_row <- res_ancom_trim[res_ancom_trim$taxon == fam, , drop = FALSE]
+  
+  data.frame(
+    Family = fam,
+    R1_LFC_CP_vs_CON = if (nrow(r1_row) > 0) r1_row$lfc_groupCP[1] else NA_real_,
+    R1_q_CP_vs_CON = if (nrow(r1_row) > 0) r1_row$q_groupCP[1] else NA_real_,
+    R1_passed_ss_CP_vs_CON = if (nrow(r1_row) > 0) r1_row$passed_ss_groupCP[1] else NA,
+    R1_LFC_CP_vs_SCP = if (nrow(r1_row) > 0) r1_row$lfc_groupCP_groupSCP[1] else NA_real_,
+    R1_q_CP_vs_SCP = if (nrow(r1_row) > 0) r1_row$q_groupCP_groupSCP[1] else NA_real_,
+    R1_passed_ss_CP_vs_SCP = if (nrow(r1_row) > 0) r1_row$passed_ss_groupCP_groupSCP[1] else NA,
+    Cutadapt_LFC_CP_vs_CON = if (nrow(tr_row) > 0) tr_row$lfc_groupCP[1] else NA_real_,
+    Cutadapt_q_CP_vs_CON = if (nrow(tr_row) > 0) tr_row$q_groupCP[1] else NA_real_,
+    Cutadapt_passed_ss_CP_vs_CON = if (nrow(tr_row) > 0) tr_row$passed_ss_groupCP[1] else NA,
+    Cutadapt_LFC_CP_vs_SCP = if (nrow(tr_row) > 0) tr_row$lfc_groupCP_groupSCP[1] else NA_real_,
+    Cutadapt_q_CP_vs_SCP = if (nrow(tr_row) > 0) tr_row$q_groupCP_groupSCP[1] else NA_real_,
+    Cutadapt_passed_ss_CP_vs_SCP = if (nrow(tr_row) > 0) tr_row$passed_ss_groupCP_groupSCP[1] else NA,
+    stringsAsFactors = FALSE
+  )
+}))
+
+# 3. Retained feature length distribution (reads rep-seqs-trimmed.qza if present)
+repseq_file <- "rep-seqs-trimmed.qza"
+read_len_df <- if (file.exists(repseq_file)) {
+  seqs <- qiime2R::read_qza(repseq_file)$data
+  lens <- Biostrings::width(seqs)
+  as.data.frame(table(Retained_Length_bp = lens), stringsAsFactors = FALSE) %>%
+    dplyr::rename(ASV_Count = Freq)
+} else if (!is.null(refseq(physeq_trimmed_clean, errorIfNULL = FALSE))) {
+  lens <- Biostrings::width(refseq(physeq_trimmed_clean))
+  as.data.frame(table(Retained_Length_bp = lens), stringsAsFactors = FALSE) %>%
+    dplyr::rename(ASV_Count = Freq)
+} else {
+  data.frame(
+    Note = "rep-seqs-trimmed.qza not found in working directory; place it here to compute exact retained ASV lengths.",
+    stringsAsFactors = FALSE
+  )
+}
+
+# Read previously generated files safely for the Excel workbook
 df_alpha_trim <- tryCatch({
   read.csv(file.path(output_dir, "Alpha_Diversity_Trimmed_Sensitivity.csv"))
 }, error = function(e) { data.frame(Note = "Alpha diversity data unavailable") })
@@ -145,9 +208,12 @@ df_ancom_trim <- tryCatch({
 
 # Create the named list for Excel sheets
 supplementary_s1_workbook <- list(
-  "Preprocessing_Stats" = df_alpha_trim,
-  "PERMANOVA_Summary"   = df_permanova_summary,
-  "ANCOMBC2_Pairwise"   = df_ancom_trim
+  "Preprocessing_Stats"       = df_alpha_trim,
+  "PERMANOVA_Summary"         = df_permanova_summary,
+  "BrayCurtis_Dispersion"     = disp_bc_summary_df,
+  "ANCOMBC2_Pairwise"         = df_ancom_trim,
+  "R1_vs_Cutadapt_Comparison" = comp_cutadapt_df,
+  "Read_Length_Distribution"  = read_len_df
 )
 
 # Export workbook
@@ -155,4 +221,3 @@ output_filename <- "Supplementary Data S1. Preprocessing Sensitivity Analysis.xl
 write_xlsx(supplementary_s1_workbook, path = output_filename)
 
 cat("Successfully compiled and generated multi-sheet workbook:", output_filename, "\n")
-```
