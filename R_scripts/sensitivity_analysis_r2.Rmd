@@ -174,6 +174,15 @@ print(head(res_prim_r2[, c("taxon", "lfc_groupCP", "q_groupCP")]))
 
 # 7. Generate and Export Supplementary Data S5 (Multi-Tab Excel Workbook)
 ```{r}
+# Helper to convert mixed 1/0, "1"/"0", or "TRUE"/"FALSE" values to pure logical
+force_logical <- function(v) {
+  v_chr <- trimws(as.character(v))
+  res <- rep(as.logical(NA), length(v_chr))
+  res[v_chr %in% c("TRUE", "True", "true", "T", "1", "1.0")]  <- TRUE
+  res[v_chr %in% c("FALSE", "False", "false", "F", "0", "0.0")] <- FALSE
+  as.logical(res)
+}
+
 # A. Prepare alpha diversity summary augmented with Kruskal-Wallis test statistics
 alpha_summary_export <- alpha_summary_r2 %>%
   mutate(
@@ -185,18 +194,26 @@ alpha_summary_export <- alpha_summary_r2 %>%
 
 # Prepare general metadata summary overview
 summary_overview <- data.frame(
-  Metric_Component = c("Sequencing Platform", "Target Region", "Denoising Method", 
-                       "Taxonomic Classifier", "Total Samples", "Read Depth Range",
-                       "Prevalence Filter (ANCOM-BC2)", "FDR Adjustment"),
-  Details = c("Illumina MiniSeq (Single-End)", "V4 Region (~150 bp, R2 reads)", 
-              "QIIME 2 DADA2 (denoise-single)", "Custom Naive Bayes (SILVA 138.2 V4-150)", 
-              "21 cecal samples (n=7 per group)", "8,945 - 19,507 reads per sample",
-              "prv_cut = 0.10", "Benjamini-Hochberg (BH)"),
+  Metric_Component = c(
+    "Sequencing Platform", "Target Region", "Denoising Method",
+    "Taxonomic Classifier", "Total Samples", "Read Depth Range",
+    "Prevalence Filter (ANCOM-BC2)", "FDR Adjustment"
+  ),
+  Details = c(
+    "Illumina MiniSeq (Single-End)", "V4 Region (~150 bp, R2 reads)",
+    "QIIME 2 DADA2 (denoise-single)", "Custom Naive Bayes (SILVA 138.2 V4-150)",
+    "21 cecal samples (n=7 per group)", "8,945 - 19,507 reads per sample",
+    "prv_cut = 0.10", "Benjamini-Hochberg (BH)"
+  ),
   stringsAsFactors = FALSE
 )
 
 # B. Load primary R1 ANCOM-BC2 table (preferring Supplementary Data S3 / Data Sheet 3.CSV if present)
-r1_s3_candidates <- c("Data Sheet 3.CSV", "../Data Sheet 3.CSV", "Supplementary Data S3. ANCOMBC2 Family Pairwise Results.csv")
+r1_s3_candidates <- c(
+  "Data Sheet 3.CSV",
+  "../Data Sheet 3.CSV",
+  "Supplementary Data S3. ANCOMBC2 Family Pairwise Results.csv"
+)
 r1_s3_found <- r1_s3_candidates[file.exists(r1_s3_candidates)][1]
 
 if (!is.na(r1_s3_found)) {
@@ -215,7 +232,7 @@ if (!is.na(r1_s3_found)) {
 # Normalize taxonomic names thoroughly for matching
 clean_tax_name <- function(x) {
   x <- gsub("^f__", "", as.character(x))
-  x <- gsub("\\[|\\]", "", x)
+  x <- gsub("[\\[\\]]", "", x)
   return(trimws(tolower(x)))
 }
 
@@ -227,7 +244,7 @@ if (!"taxon" %in% names(res_r2_df)) {
 }
 res_r2_df$match_key <- clean_tax_name(res_r2_df$taxon)
 
-# Select exact CP-vs-CON columns (avoiding SCP or passed_ss columns)
+# Select exact CP-vs-CON columns
 r1_lfc_col <- if ("lfc_groupCP" %in% names(res_r1_df)) "lfc_groupCP" else grep("^lfc_.*groupCP$", names(res_r1_df), value = TRUE)[1]
 r1_q_col   <- if ("q_groupCP" %in% names(res_r1_df)) "q_groupCP" else grep("^q_.*groupCP$", names(res_r1_df), value = TRUE)[1]
 r1_ss_col  <- if ("passed_ss_groupCP" %in% names(res_r1_df)) "passed_ss_groupCP" else grep("^passed_ss_.*groupCP$", names(res_r1_df), value = TRUE)[1]
@@ -254,27 +271,36 @@ df_r2_sel <- res_r2_df %>%
     R2_passed_ss_CP = all_of(r2_ss_col)
   )
 
-# Explicit comparison table separating statistical significance from sign agreement
+# Explicit comparison table enforcing the combined criterion (q < 0.05 AND passed_ss = TRUE)
 comp_summary_df <- df_r2_sel %>%
   left_join(df_r1_sel, by = "match_key") %>%
   mutate(
+    R1_passed_ss_CP = force_logical(R1_passed_ss_CP),
+    R2_passed_ss_CP = force_logical(R2_passed_ss_CP),
     In_Primary_R1 = !is.na(R1_LFC_CP),
-    R1_Sig_CP = In_Primary_R1 & !is.na(R1_q_CP) & (R1_q_CP < 0.05),
-    R2_Sig_CP = !is.na(R2_q_CP) & (R2_q_CP < 0.05),
+    R1_Retained_CP = In_Primary_R1 & !is.na(R1_q_CP) & (R1_q_CP < 0.05) & tidyr::replace_na(R1_passed_ss_CP, FALSE),
+    R1_q_Only_Failed_SS = In_Primary_R1 & !is.na(R1_q_CP) & (R1_q_CP < 0.05) & !tidyr::replace_na(R1_passed_ss_CP, FALSE),
+    R2_Retained_CP = !is.na(R2_q_CP) & (R2_q_CP < 0.05) & tidyr::replace_na(R2_passed_ss_CP, FALSE),
     Same_Sign_CP = In_Primary_R1 & (sign(R2_LFC_CP) == sign(R1_LFC_CP)),
     Primary_R1_Status = case_when(
       !In_Primary_R1 ~ "Not evaluated in primary R1",
-      R1_Sig_CP ~ "Significant in R1 (q < 0.05)",
+      R1_Retained_CP ~ "Retained in R1 (q < 0.05 and passed_ss = TRUE)",
+      R1_q_Only_Failed_SS ~ "Not retained in R1 (q = 0.0450 < 0.05, passed_ss = FALSE)",
       TRUE ~ "Non-significant in R1 (q >= 0.05)"
     ),
-    R2_Sensitivity_Status = ifelse(R2_Sig_CP, "Significant in R2 (q < 0.05)", "Non-significant in R2 (q >= 0.05)"),
+    R2_Sensitivity_Status = ifelse(
+      R2_Retained_CP,
+      "Retained in R2 (q < 0.05 and passed_ss = TRUE)",
+      "Non-significant in R2 (q >= 0.05)"
+    ),
     Concordance_Category = case_when(
       !In_Primary_R1 ~ "Not evaluated in R1 (R2 q >= 0.05)",
-      R1_Sig_CP & R2_Sig_CP & Same_Sign_CP ~ "Significant in Both (Same Sign, q < 0.05)",
-      R1_Sig_CP & !R2_Sig_CP ~ "Significant in R1 Only (R2 q >= 0.05)",
-      !R1_Sig_CP & R2_Sig_CP ~ "Significant in R2 Only (R1 q >= 0.05)",
-      Same_Sign_CP ~ "Same Sign, Non-Significant in Both (q >= 0.05)",
-      TRUE ~ "Opposite Sign, Non-Significant in Both (q >= 0.05)"
+      R1_Retained_CP & R2_Retained_CP & Same_Sign_CP ~ "Retained in Both (Same Sign, q < 0.05, passed_ss = TRUE)",
+      R1_Retained_CP & !R2_Retained_CP ~ "Retained in R1 Only (R2 q >= 0.05)",
+      R1_q_Only_Failed_SS & !R2_Retained_CP ~ "Not Retained in R1 (q < 0.05, passed_ss = FALSE; R2 q >= 0.05)",
+      !R1_Retained_CP & R2_Retained_CP ~ "Retained in R2 Only (R1 not retained)",
+      Same_Sign_CP ~ "Same Sign, Not Retained in Both (q >= 0.05)",
+      TRUE ~ "Opposite Sign, Not Retained in Both (q >= 0.05)"
     )
   ) %>%
   select(
@@ -291,7 +317,13 @@ comp_summary_df <- df_r2_sel %>%
     Primary_R1_Status,
     R2_Sensitivity_Status,
     Concordance_Category
-  )
+  ) %>%
+  as.data.frame(stringsAsFactors = FALSE)
+
+# Force pure logical type right before writing to Excel
+for (col in c("In_Primary_R1", "R2_passed_ss_CP", "R1_passed_ss_CP", "Same_Sign_CP")) {
+  comp_summary_df[[col]] <- force_logical(comp_summary_df[[col]])
+}
 
 # C. Explicit status table for the 5 primary R1 families in the R2 dataset
 primary_5_families <- c("Bifidobacteriaceae", "Monoglobaceae", "UCG-010", "Muribaculaceae", "Synergistaceae")
@@ -308,14 +340,14 @@ r1_5_in_r2_df <- do.call(rbind, lapply(primary_5_families, function(fam) {
   idx_r2 <- which(r2_fam_labels_clean == key)
   prev_val <- if (length(idx_r2) > 0) max(r2_prev_vec[idx_r2]) else 0
   in_r2_ancom <- key %in% df_r2_sel$match_key
-  
+
   data.frame(
     Family = fam,
     R1_LFC_CP = if (nrow(r1_row) > 0) r1_row$R1_LFC_CP[1] else NA_real_,
     R1_q_CP = if (nrow(r1_row) > 0) r1_row$R1_q_CP[1] else NA_real_,
-    R1_passed_ss_CP = if (nrow(r1_row) > 0) r1_row$R1_passed_ss_CP[1] else NA,
+    R1_passed_ss_CP = if (nrow(r1_row) > 0) force_logical(r1_row$R1_passed_ss_CP[1]) else as.logical(NA),
     R2_Prevalence_PreFilter = prev_val,
-    In_R2_ANCOMBC2_14_Taxa = in_r2_ancom,
+    In_R2_ANCOMBC2_14_Taxa = as.logical(in_r2_ancom),
     R2_Status_Note = if (!in_r2_ancom && prev_val == 0) {
       "Not assigned to this family label in R2 V4 150-bp taxonomy (taxa-v4-150.qza)"
     } else if (!in_r2_ancom) {
@@ -333,7 +365,7 @@ write_xlsx(
     "Summary"                  = summary_overview,
     "Alpha_Diversity"          = as.data.frame(alpha_summary_export),
     "ANCOMBC2_R2_Family"       = as.data.frame(res_prim_r2),
-    "R1_vs_R2_Comparison"      = as.data.frame(comp_summary_df),
+    "R1_vs_R2_Comparison"      = comp_summary_df,
     "Primary_5_Fams_R2_Status" = r1_5_in_r2_df
   ),
   path = "Supplementary Data S5. R2 Sensitivity Analysis.xlsx"
